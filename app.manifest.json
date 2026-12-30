@@ -1,0 +1,11 @@
+{
+  "name": "todoschedule",
+  "version": "0.1.0",
+  "description": "Todo and schedule web app",
+  "entrypoint": "backend/app.py",
+  "requirements": "requirements.txt",
+  "default_port": 8080,
+  "health": "/api/health",
+  "config": [],
+  "hooks": {}
+}
