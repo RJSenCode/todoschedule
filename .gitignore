@@ -23,3 +23,4 @@ logs/
 *.log
 backups/
 uploads/
+data/
