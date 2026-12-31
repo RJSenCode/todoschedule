@@ -443,7 +443,11 @@ function toggleGroup(g) {
   const head = $(`.row.group[data-id="${g.id}"]`, sheet);
   head.classList.toggle("is-collapsed", !!g.collapsed);
   let el = head.nextElementSibling;
-  while (el && (el.classList.contains("task") || el.classList.contains("gend"))) { el.classList.toggle("collapsed", !!g.collapsed); el = el.nextElementSibling; }
+  while (el && (el.classList.contains("task") || el.classList.contains("gend"))) {
+    el.classList.toggle("collapsed", !!g.collapsed);
+    if (el.classList.contains("gend")) break;
+    el = el.nextElementSibling;
+  }
   api("PATCH", `/api/groups/${g.id}`, { collapsed: !!g.collapsed });
 }
 

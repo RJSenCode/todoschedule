@@ -486,6 +486,75 @@ def stats():
                    groups=rows("SELECT id, name, color FROM groups WHERE workspace_id=? ORDER BY position, id", (wid,)))
 
 
+def bucket_floor(d, kind, week_start):
+    if kind == "hour":
+        return d.replace(minute=0, second=0, microsecond=0)
+    d = day_floor(d)
+    if kind == "day":
+        return d
+    if kind == "week":
+        return d - timedelta(days=(d.weekday() - week_start) % 7)
+    return d.replace(day=1)
+
+
+def bucket_next(d, kind):
+    if kind == "hour":
+        return d + timedelta(hours=1)
+    if kind == "day":
+        return d + timedelta(days=1)
+    if kind == "week":
+        return d + timedelta(days=7)
+    return (d + timedelta(days=32)).replace(day=1)
+
+
+@app.get("/api/timeline")
+def timeline():
+    """Completions bucketed over an arbitrary window; the bucket size follows the zoom level."""
+    tz = tz_arg()
+    try:
+        wid = int(request.args["workspace"])
+        t0, t1 = int(request.args["from"]), int(request.args["to"])
+    except (KeyError, ValueError):
+        raise ApiError("workspace, from and to required")
+    span_days = (t1 - t0) / 86400000
+    if not 0 < span_days <= 366 * 30:
+        raise ApiError("Invalid window")
+    kind = "hour" if span_days <= 3 else "day" if span_days <= 75 else "week" if span_days <= 200 else "month"
+    ws = get_settings()["week_start"]
+    starts, cur = [], bucket_floor(local_dt(t0, tz), kind, ws)
+    end_local = local_dt(t1, tz)
+    while cur < end_local:
+        starts.append(cur)
+        cur = bucket_next(cur, kind)
+    index = {to_ms(b, tz): i for i, b in enumerate(starts)}
+    multi_year = starts[0].year != starts[-1].year
+    labels = []
+    for b in starts:
+        if kind == "hour":
+            labels.append(f"{b.hour:02d}:00" if span_days <= 1.2 else f"{WEEKDAYS[b.weekday()]} {b.hour:02d}:00")
+        elif kind == "day":
+            labels.append(f"{WEEKDAYS[b.weekday()]} {b.day}" if span_days <= 10 else f"{b.day} {MONTHS[b.month - 1]}")
+        elif kind == "week":
+            labels.append(f"{b.day} {MONTHS[b.month - 1]}")
+        else:
+            labels.append(f"{MONTHS[b.month - 1]} {str(b.year)[2:]}" if multi_year else MONTHS[b.month - 1])
+    series = {}
+    for t in db().execute("SELECT id, title, group_id FROM tasks WHERE workspace_id=? ORDER BY position, id", (wid,)):
+        series[t["id"]] = {"id": t["id"], "title": t["title"], "group_id": t["group_id"],
+                           "count": [0] * len(labels), "minutes": [0] * len(labels)}
+    res = db().execute("""SELECT c.task_id, c.start_ts, c.end_ts FROM completions c JOIN tasks t ON t.id=c.task_id
+                          WHERE t.workspace_id=? AND c.end_ts>=? AND c.end_ts<?""", (wid, t0, t1))
+    for r in res:
+        i = index.get(to_ms(bucket_floor(local_dt(r["end_ts"], tz), kind, ws), tz))
+        if i is None:
+            continue
+        s = series[r["task_id"]]
+        s["count"][i] += 1
+        s["minutes"][i] += round((r["end_ts"] - r["start_ts"]) / 60000)
+    return jsonify(bucket=kind, from_ts=t0, to_ts=t1, labels=labels, tasks=list(series.values()),
+                   groups=rows("SELECT id, name, color FROM groups WHERE workspace_id=? ORDER BY position, id", (wid,)))
+
+
 # ---------- groups ----------
 @app.post("/api/groups")
 def group_create():

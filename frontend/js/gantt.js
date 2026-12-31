@@ -6,9 +6,34 @@ import { showMenu, modal } from "./menu.js";
 const HOUR = 3600000;
 const MIN_LEN = 15 * 60000;
 
+new ResizeObserver(() => applyView()).observe(document.querySelector("#gantt"));
+
 export const dayLabel = (ms) => new Date(ms).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
 
-let zoom = 1;
+const LABEL_W = 130;
+const MIN_VIEW = HOUR;
+let gv = null, gDay = 0, gEl = null, gSpan = 0, gFrom = 0;
+const listeners = [];
+export const onGanttView = (fn) => listeners.push(fn);
+export const ganttState = () => ({ from: gFrom, to: gFrom + gSpan, a: gv ? gv[0] : gFrom, b: gv ? gv[1] : gFrom + gSpan });
+
+export function setGanttView(a, b, notify = true) {
+  const lo = gFrom, hi = gFrom + gSpan;
+  const span = Math.max(MIN_VIEW, Math.min(hi - lo, b - a));
+  a = Math.max(lo, Math.min(hi - span, a));
+  gv = [a, a + span];
+  applyView();
+  if (notify) listeners.forEach((fn) => fn(ganttState()));
+}
+
+function applyView() {
+  const inner = gEl && gEl.querySelector(".g-inner");
+  if (!inner || !gv) return;
+  const avail = Math.max(200, gEl.clientWidth - LABEL_W);
+  const w = (avail * gSpan) / (gv[1] - gv[0]);
+  inner.style.width = LABEL_W + w + "px";
+  gEl.scrollLeft = ((gv[0] - gFrom) / gSpan) * w;
+}
 
 export async function renderGantt(el) {
   const from = dayStart(S.anchor);
@@ -24,9 +49,16 @@ export async function renderGantt(el) {
   }
   const rows = [...byTask.values()].sort((a, b) => a.items[0].start - b.items[0].start);
   el.replaceChildren();
-  if (!rows.length) return { empty: true, label: dayLabel(from) };
-
   const span = to - from;
+  gEl = el; gFrom = from; gSpan = span;
+  if (gDay !== from || !gv) {
+    gDay = from;
+    const first = rows.length ? Math.min(...rows.map((r) => r.items[0].start)) : from + 8 * HOUR;
+    const a = Math.max(from, Math.min(to - 12 * HOUR, first - 2 * HOUR));
+    gv = [a, a + 12 * HOUR];
+  }
+  if (!rows.length) return { empty: true, label: dayLabel(from), ...ganttState() };
+
   const head = h("div", { class: "g-row g-head" }, h("div", { class: "g-label" }, "Task"),
     h("div", { class: "g-track" }, Array.from({ length: 24 }, (_, i) => h("span", { class: "g-hour", style: { left: `${(i / 24) * 100}%` } }, i))));
   const body = rows.map(({ task, items }) => {
@@ -35,24 +67,34 @@ export async function renderGantt(el) {
     return h("div", { class: "g-row" },
       h("div", { class: "g-label", title: task.title }, h("i", { style: { background: taskColor(task.id) } }), task.title || "(untitled)"), track);
   });
-  const g = h("div", { class: "g-inner", style: { minWidth: Math.round(1000 * zoom) + "px" } }, head, body);
+  const g = h("div", { class: "g-inner", style: { minWidth: "0" } }, head, body);
   if (Date.now() >= from && Date.now() < to) {
     g.append(h("div", { class: "g-now", style: { "--pf": (Date.now() - from) / span }, title: "Now" }));
   }
   el.onwheel = (e) => {
-    if (!e.ctrlKey) return;
+    if (!e.ctrlKey || !gv) return;
     e.preventDefault();
     const inner = el.querySelector(".g-inner");
-    const rect = el.getBoundingClientRect(), x = e.clientX - rect.left;
-    const frac = (el.scrollLeft + x - 130) / Math.max(1, inner.offsetWidth - 130);
-    zoom = Math.min(6, Math.max(0.4, zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
-    inner.style.minWidth = Math.round(1000 * zoom) + "px";
-    el.scrollLeft = frac * (inner.offsetWidth - 130) + 130 - x;
+    const x = e.clientX - el.getBoundingClientRect().left;
+    const t = from + ((el.scrollLeft + x - LABEL_W) / Math.max(1, inner.offsetWidth - LABEL_W)) * span;
+    const f = e.deltaY < 0 ? 1 / 1.2 : 1.2;
+    const [a0, b0] = gv, ns = Math.max(MIN_VIEW, Math.min(span, (b0 - a0) * f));
+    const k = (t - a0) / (b0 - a0);
+    setGanttView(t - k * ns, t - k * ns + ns);
   };
-  el.append(g, h("p", { class: "g-hint" }, "Ctrl + scroll to zoom · Drag to move (snaps to hours) · drag the edges to resize · double-click for exact times · hold Alt for free movement"));
-  const first = Math.min(...rows.map((r) => r.items[0].start));
-  requestAnimationFrame(() => { el.scrollLeft = Math.max(0, ((first - from) / span) * (g.offsetWidth - 130) - 40); });
-  return { empty: false, label: dayLabel(from) };
+  el.onpointerdown = (e) => {
+    if (e.button !== 0 || e.target.closest(".g-bar, .g-label")) return;
+    e.preventDefault();
+    const x0 = e.clientX, v0 = gv.slice(), per = (v0[1] - v0[0]) / Math.max(1, el.clientWidth - LABEL_W);
+    el.classList.add("panning");
+    const move = (ev) => setGanttView(v0[0] - (ev.clientX - x0) * per, v0[1] - (ev.clientX - x0) * per);
+    const up = () => { el.classList.remove("panning"); window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+  el.append(g, h("p", { class: "g-hint" }, "Ctrl + scroll to zoom · drag the background to pan · drag bars to move (snaps to hours) · drag the edges to resize · double-click for exact times · hold Alt for free movement"));
+  requestAnimationFrame(applyView);
+  return { empty: false, label: dayLabel(from), ...ganttState() };
 }
 
 function bar(c, task, from, to, span, track) {
