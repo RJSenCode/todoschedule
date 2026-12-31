@@ -1,12 +1,14 @@
 /* day view: Gantt chart of completed activities */
 import { h, api, toast, fmtTime, taskColor, dayStart } from "./util.js";
-import { S, loadState, taskVisible } from "./state.js";
+import { S, loadState, taskMatches } from "./state.js";
 import { showMenu, modal } from "./menu.js";
 
 const HOUR = 3600000;
 const MIN_LEN = 15 * 60000;
 
 export const dayLabel = (ms) => new Date(ms).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+
+let zoom = 1;
 
 export async function renderGantt(el) {
   const from = dayStart(S.anchor);
@@ -16,7 +18,7 @@ export async function renderGantt(el) {
   const byTask = new Map();
   for (const c of list) {
     const t = S.tasks.find((x) => x.id === c.task_id);
-    if (!t || !taskVisible(t)) continue;
+    if (!t || !taskMatches(t)) continue;
     if (!byTask.has(t.id)) byTask.set(t.id, { task: t, items: [] });
     byTask.get(t.id).items.push(c);
   }
@@ -33,11 +35,21 @@ export async function renderGantt(el) {
     return h("div", { class: "g-row" },
       h("div", { class: "g-label", title: task.title }, h("i", { style: { background: taskColor(task.id) } }), task.title || "(untitled)"), track);
   });
-  const g = h("div", { class: "g-inner" }, head, body);
+  const g = h("div", { class: "g-inner", style: { minWidth: Math.round(1000 * zoom) + "px" } }, head, body);
   if (Date.now() >= from && Date.now() < to) {
     g.append(h("div", { class: "g-now", style: { "--pf": (Date.now() - from) / span }, title: "Now" }));
   }
-  el.append(g, h("p", { class: "g-hint" }, "Drag to move (snaps to hours) · drag the edges to resize · double-click for exact times · hold Alt for free movement"));
+  el.onwheel = (e) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    const inner = el.querySelector(".g-inner");
+    const rect = el.getBoundingClientRect(), x = e.clientX - rect.left;
+    const frac = (el.scrollLeft + x - 130) / Math.max(1, inner.offsetWidth - 130);
+    zoom = Math.min(6, Math.max(0.4, zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
+    inner.style.minWidth = Math.round(1000 * zoom) + "px";
+    el.scrollLeft = frac * (inner.offsetWidth - 130) + 130 - x;
+  };
+  el.append(g, h("p", { class: "g-hint" }, "Ctrl + scroll to zoom · Drag to move (snaps to hours) · drag the edges to resize · double-click for exact times · hold Alt for free movement"));
   const first = Math.min(...rows.map((r) => r.items[0].start));
   requestAnimationFrame(() => { el.scrollLeft = Math.max(0, ((first - from) / span) * (g.offsetWidth - 130) - 40); });
   return { empty: false, label: dayLabel(from) };
@@ -69,6 +81,7 @@ function place(el, start, end, from, span) {
 
 function drag(e, el, c, from, to, span, track) {
   if (e.button !== 0) return;
+  e.preventDefault();
   const mode = e.target.classList.contains("l") ? "l" : e.target.classList.contains("r") ? "r" : "m";
   const px = track.getBoundingClientRect().width / span;
   const x0 = e.clientX;

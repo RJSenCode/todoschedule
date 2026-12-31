@@ -73,9 +73,10 @@ async function boot() {
   await loadState();
 
   // ticks must reset when a new day/week/month starts, even if the tab stays open
-  const check = () => { if (S.loadedDay !== new Date().toDateString()) loadState({ quiet: true }); };
+  const check = () => { if (S.loadedDay !== new Date().toDateString()) { if (!S.date) S.anchor = Date.now(); loadState({ quiet: true }); } };
   document.addEventListener("visibilitychange", () => { if (!document.hidden) check(); });
-  setInterval(check, 60000);
+  window.addEventListener("focus", check);
+  setInterval(check, 30000);
 }
 
 boot().catch((e) => console.error(e));

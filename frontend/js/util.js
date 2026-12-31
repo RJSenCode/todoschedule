@@ -41,9 +41,10 @@ export function icon(name) {
 
 /* ---------- API ---------- */
 export const tz = () => -new Date().getTimezoneOffset();
+export const ctx = { date: 0 };
 
 export async function api(method, path, body) {
-  const url = path + (path.includes("?") ? "&" : "?") + "tz=" + tz();
+  const url = path + (path.includes("?") ? "&" : "?") + "tz=" + tz() + (ctx.date ? "&date=" + ctx.date : "");
   let res;
   try {
     res = await fetch(url, {

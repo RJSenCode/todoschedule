@@ -1,6 +1,6 @@
 {
   "name": "todoschedule",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Spreadsheet-style todo and schedule tracker with charts and a Gantt day view",
   "entrypoint": "backend/app.py",
   "requirements": "requirements.txt",

@@ -13,7 +13,7 @@ DEFAULT_DB = Path(os.environ.get("DB_PATH") or DATA_DIR / "todoschedule.db")
 LOCATION_FILE = DATA_DIR / "location.json"
 DB_NAME = "todoschedule.db"
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCHEMA = """
 CREATE TABLE workspaces (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
@@ -126,6 +126,33 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
+def normalize_positions(conn, wid, legacy=False):
+    """Give tasks and groups one shared, gap-free ordering: top-level items, each group followed by its tasks."""
+    groups = {r["id"]: r["position"] for r in conn.execute("SELECT id, position FROM groups WHERE workspace_id=?", (wid,))}
+    tasks = conn.execute("SELECT id, group_id, position FROM tasks WHERE workspace_id=?", (wid,)).fetchall()
+    kids = {}
+    top = []
+    for t in tasks:
+        if t["group_id"] in groups:
+            kids.setdefault(t["group_id"], []).append((t["position"], t["id"]))
+        else:
+            top.append((t["position"], 0 if legacy else 1, t["id"], "t"))
+    for gid, pos in groups.items():
+        top.append((pos, 1 if legacy else 0, gid, "g"))
+    top.sort(key=(lambda x: (x[1], x[0], x[2])) if legacy else (lambda x: (x[0], x[1], x[2])))
+    i = 0
+    for _, _, ident, kind in top:
+        if kind == "t":
+            conn.execute("UPDATE tasks SET position=? WHERE id=?", (i, ident))
+            i += 1
+            continue
+        conn.execute("UPDATE groups SET position=? WHERE id=?", (i, ident))
+        i += 1
+        for _, tid in sorted(kids.get(ident, [])):
+            conn.execute("UPDATE tasks SET position=? WHERE id=?", (i, tid))
+            i += 1
+
+
 def ensure_schema():
     path = Path(_state["db_path"])
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -138,6 +165,11 @@ def ensure_schema():
             conn.execute("INSERT INTO workspaces(name, position, created_at) VALUES ('My workspace', 0, ?)",
                          (int(time.time() * 1000),))
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            conn.commit()
+        elif conn.execute("PRAGMA user_version").fetchone()[0] == 1:
+            for r in conn.execute("SELECT id FROM workspaces").fetchall():
+                normalize_positions(conn, r["id"], legacy=True)
+            conn.execute("PRAGMA user_version=2")
             conn.commit()
     finally:
         conn.close()

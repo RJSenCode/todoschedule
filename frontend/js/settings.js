@@ -61,19 +61,30 @@ export function openSettings() {
   } }, "Save folder");
   const reset = h("button", { class: "btn", onclick: () => { path.value = ""; apply.click(); } }, "Use default");
 
-  const section = (title, ...kids) => h("section", { class: "set-sec" }, h("h4", {}, title), ...kids);
+  const panes = {
+    Appearance: [themes, h("label", {}, "Accent color"), accents,
+      check("compact", "Compact rows", "Fit more tasks on screen"), check("animations", "Animations", "Smooth transitions and movement")],
+    General: [h("label", {}, "Week starts on"), week,
+      h("p", { class: "muted small" }, "Weekly tasks reset at the start of every week, daily tasks at midnight, monthly on the 1st, yearly on 1 January.")],
+    Data: [h("label", {}, "Data folder"), path,
+      h("label", { class: "opt" }, copy, h("span", {}, "Copy current data into the folder if it has none")),
+      h("div", { class: "row-gap" }, apply, reset), err, dbLine,
+      h("p", { class: "muted small" }, "The folder must exist and be writable by the user running the app service. On a system service this user is ‘todoschedule’ and /home is hidden from it – use a path like /mnt/data/todoschedule. Windows paths such as E:\\folder only work when the app runs on Windows. Leave empty for the default location.")],
+    About: [h("p", { class: "muted small" }, `TodoSchedule v${S.version}`)],
+  };
+  const pane = h("div", { class: "settings-pane" });
+  const nav = h("nav", { class: "settings-nav" });
+  const show = (name) => {
+    pane.replaceChildren(h("h4", {}, name), ...panes[name]);
+    nav.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.textContent === name));
+    try { localStorage.setItem("ts.settingsTab", name); } catch {}
+  };
+  Object.keys(panes).forEach((name) => nav.append(h("button", { onclick: () => show(name) }, name)));
+  const last = localStorage.getItem("ts.settingsTab");
+  show(panes[last] ? last : "Appearance");
   return modal({
-    title: "Settings", wide: true,
-    content: h("div", { class: "settings" },
-      section("Appearance", themes, h("label", {}, "Accent color"), accents,
-        check("compact", "Compact rows", "Fit more tasks on screen"), check("animations", "Animations", "Smooth transitions and movement")),
-      section("General", h("label", {}, "Week starts on"), week,
-        h("p", { class: "muted small" }, "Weekly tasks reset at the start of every week, daily tasks at midnight, monthly on the 1st, yearly on 1 January.")),
-      section("Data", h("label", {}, "Data folder"), path,
-        h("label", { class: "opt" }, copy, h("span", {}, "Copy current data into the folder if it has none")),
-        h("div", { class: "row-gap" }, apply, reset), err, dbLine,
-        h("p", { class: "muted small" }, "The folder must exist and be writable by the user running the app service. On a system service this user is ‘todoschedule’ and /home is hidden from it – use a path like /mnt/data/todoschedule. Windows paths such as E:\\folder only work when the app runs on Windows. Leave empty for the default location.")),
-      section("About", h("p", { class: "muted small" }, `TodoSchedule v${S.version}`))),
+    title: "Settings", cls: "settings",
+    content: h("div", { class: "settings-wrap" }, nav, pane),
     buttons: [{ label: "Done", kind: "primary", value: true }],
   }).then(() => emit("settings", {}));
 }

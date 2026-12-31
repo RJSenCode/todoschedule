@@ -1,6 +1,6 @@
 /* right pane: chart top bar and Chart.js rendering */
 import { $, h, api } from "./util.js";
-import { S, on, setSettings, taskVisible } from "./state.js";
+import { S, on, setSettings, taskMatches } from "./state.js";
 import { PALETTE, taskColor } from "./util.js";
 import { renderGantt } from "./gantt.js";
 
@@ -29,9 +29,8 @@ const cfg = () => S.settings;
 
 function renderTop() {
   const type = cfg().chart_type, range = cfg().chart_range;
-  const pills = h("div", { class: "pills" }, TYPES.map(([k, l]) =>
-    h("button", { class: "pill" + (type === k ? " on" : ""), disabled: k === "gantt" && range !== "day", title: k === "gantt" ? "Gantt works with the Day range" : l,
-      onclick: () => setSettings({ chart_type: k }).then(() => { renderTop(); refresh(); }) }, l)));
+  const pills = h("select", { class: "input small", "aria-label": "Chart type", onchange: (e) => setSettings({ chart_type: e.target.value }).then(() => { renderTop(); refresh(); }) },
+    TYPES.map(([k, l]) => h("option", { value: k, selected: type === k, disabled: k === "gantt" && range !== "day" }, k === "gantt" && range !== "day" ? "Gantt (Day range only)" : l)));
   const ranges = h("div", { class: "seg" }, RANGES.map(([k, l]) =>
     h("button", { class: range === k ? "on" : "", onclick: () => {
       const patch = { chart_range: k };
@@ -57,7 +56,7 @@ function renderTop() {
   const extra = type === "gantt" ? null : h("div", { class: "opts" },
     sel("chart_metric", [["count", "Completions"], ["minutes", "Minutes"]]),
     CIRCULAR.has(type) ? null : sel("chart_split", [["total", "Total"], ["task", "By task"], ["group", "By group"]]));
-  top.replaceChildren(pills, h("div", { class: "row2" }, ranges, nav, extra));
+  top.replaceChildren(h("div", { class: "row2" }, pills, ranges, nav, extra));
 }
 
 function setLabel(l) {
@@ -112,7 +111,7 @@ export async function refresh() {
 function series(d, split, metric) {
   const vis = d.tasks.filter((t) => {
     const task = S.tasks.find((x) => x.id === t.id);
-    return task && taskVisible(task);
+    return task && taskMatches(task);
   });
   const sum = (arr) => arr.map((_, i) => arr[i]);
   if (split === "total") {

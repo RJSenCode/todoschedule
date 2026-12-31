@@ -1,5 +1,5 @@
 /* shared application state and a tiny event bus */
-import { api } from "./util.js";
+import { api, ctx } from "./util.js";
 
 export const S = {
   ws: Number(localStorage.getItem("ts.ws")) || 0,
@@ -11,6 +11,7 @@ export const S = {
   location: {},
   version: "",
   loadedDay: "",
+  date: 0,
   filter: { pin: "all", repeat: "", search: "" },
   anchor: Date.now(),
 };
@@ -49,7 +50,16 @@ export function pinMatches(pin, task) {
   return true;
 }
 
-export function taskVisible(t) {
+export function setDate(ms) {
+  S.date = ms;
+  ctx.date = ms;
+  S.anchor = ms || Date.now();
+  emit("filter");
+  return loadState();
+}
+
+/* matches the pin / search filters (ignores the selected date) */
+export function taskMatches(t) {
   const f = S.filter;
   if (f.pin !== "all") {
     const pin = S.pins.find((p) => p.id === f.pin);
@@ -63,13 +73,23 @@ export function taskVisible(t) {
   return true;
 }
 
+export const taskVisible = (t) => t.visible !== false && taskMatches(t);
 export const filtersActive = () => S.filter.pin !== "all" || !!S.filter.repeat || !!S.filter.search;
 export const visibleTasks = () => S.tasks.filter(taskVisible);
 
-/* tasks in on-screen order: ungrouped first, then each group in order */
-export function orderedTasks() {
-  const out = S.tasks.filter((t) => !t.group_id || !S.groups.some((g) => g.id === t.group_id));
-  for (const g of S.groups) out.push(...S.tasks.filter((t) => t.group_id === g.id));
+/* top-level items (loose tasks and groups) in order, each group followed by its tasks */
+export function layoutOrder() {
+  const gids = new Set(S.groups.map((g) => g.id));
+  const top = [
+    ...S.tasks.filter((t) => !gids.has(t.group_id)).map((t) => ({ type: "task", id: t.id, pos: t.position })),
+    ...S.groups.map((g) => ({ type: "group", id: g.id, pos: g.position })),
+  ].sort((a, b) => a.pos - b.pos || (a.type === "group" ? -1 : 1));
+  const out = [];
+  for (const e of top) {
+    out.push(e);
+    if (e.type === "group") S.tasks.filter((t) => t.group_id === e.id).sort((a, b) => a.position - b.position)
+      .forEach((t) => out.push({ type: "task", id: t.id, pos: t.position }));
+  }
   return out;
 }
 

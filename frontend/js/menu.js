@@ -72,7 +72,7 @@ function buildMenu(items) {
 }
 
 /* ---------- modals ---------- */
-export function modal({ title, content, buttons = [], wide = false, onClose }) {
+export function modal({ title, content, buttons = [], wide = false, cls = "", onClose }) {
   return new Promise((resolve) => {
     const close = (val) => {
       overlay.classList.remove("show");
@@ -84,9 +84,9 @@ export function modal({ title, content, buttons = [], wide = false, onClose }) {
     const onKey = (e) => {
       if (e.key === "Escape") { e.stopPropagation(); close(null); }
     };
-    const box = h("div", { class: "modal" + (wide ? " wide" : ""), role: "dialog", "aria-label": title },
+    const box = h("div", { class: "modal" + (wide ? " wide" : "") + (cls ? " " + cls : ""), role: "dialog", "aria-label": title },
       h("div", { class: "modal-head" }, h("h3", {}, title), h("button", { class: "icon-btn small", "aria-label": "Close", onclick: () => close(null) }, "✕")),
-      h("div", { class: "modal-body" }, content),
+      h("div", { class: "modal-body" + (cls ? " flush" : "") }, content),
       buttons.length ? h("div", { class: "modal-foot" }, buttons.map((b) =>
         h("button", { class: "btn " + (b.kind || ""), onclick: async () => {
           if (b.onclick) { const r = await b.onclick(); if (r === false) return; close(r === undefined ? b.value : r); }

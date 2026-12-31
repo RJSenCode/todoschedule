@@ -3,12 +3,14 @@
 Spreadsheet-style task tracker (Flask + SQLite + vanilla JS), installed with [rjinstaller](https://github.com/RJSenCode/rjinstaller).
 
 ## Features
-- Excel-like grid (A–H columns, numbered rows): done, task, repeat, time, started, tags, last done, notes
+- Compact spreadsheet-style grid with resizable columns (drag, double-click to fit); long titles/tags wrap, notes expand on click
 - Daily / weekly / monthly / yearly / once tasks: ticks reset automatically when a new period starts (week start configurable)
-- Groups, drag-to-reorder rows, right-click menus, keyboard navigation
+- Date navigation: view or tick other days, add tasks for future days; daily tasks start undone each day, one-time tasks vanish after the day they're done
+- Time entry accepts 45, 1.5h, 2:00, 1h30m
+- Free-form groups: drag groups anywhere, drag tasks in and out; slim right-click menus; keyboard navigation
 - Sticky-note filter pins (tag, repeat, task, group), draggable and editable
-- Collapsible chart pane: bar, line, area, stacked, horizontal, pie, doughnut, radar, polar; day/week/month/year ranges
-- Day Gantt view: drag (snaps to hours), resize, double-click for exact times
+- Collapsible chart pane (type dropdown): bar, line, area, stacked, horizontal, pie, doughnut, radar, polar; day/week/month/year ranges
+- Day Gantt view (Ctrl+scroll to zoom): drag (snaps to hours), resize, double-click for exact times
 - Workspaces, 9 themes, custom accent, compact mode
 - Data folder selectable in Settings (the app remembers it in `location.json`)
 

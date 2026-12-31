@@ -98,17 +98,30 @@ def day_floor(d):
     return d.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-def period_start(repeat, ms, tz, week_start):
-    if repeat == "once":
-        return 0
+def period_bounds(repeat, ms, tz, week_start):
+    """[start, end) in ms of the day/week/month/year that contains ms. Once-tasks use the day."""
     d = day_floor(local_dt(ms, tz))
     if repeat == "weekly":
-        d -= timedelta(days=(d.weekday() - week_start) % 7)
+        start = d - timedelta(days=(d.weekday() - week_start) % 7)
+        end = start + timedelta(days=7)
     elif repeat == "monthly":
-        d = d.replace(day=1)
+        start = d.replace(day=1)
+        end = (start + timedelta(days=32)).replace(day=1)
     elif repeat == "yearly":
-        d = d.replace(month=1, day=1)
-    return to_ms(d, tz)
+        start = d.replace(month=1, day=1)
+        end = start.replace(year=start.year + 1)
+    else:
+        start, end = d, d + timedelta(days=1)
+    return to_ms(start, tz), to_ms(end, tz)
+
+
+def ref_ms():
+    """The day the user is looking at (defaults to now)."""
+    try:
+        v = int(request.args.get("date") or 0)
+    except ValueError:
+        v = 0
+    return v or now_ms()
 
 
 # ---------- serialisation ----------
@@ -139,19 +152,28 @@ TASK_SQL = """SELECT t.*, (SELECT MAX(end_ts) FROM completions c WHERE c.task_id
               (SELECT COUNT(*) FROM completions c WHERE c.task_id = t.id) AS total_done FROM tasks t"""
 
 
-def task_view(r, tz, week_start, now):
-    done = r["last_done"] is not None and r["last_done"] >= period_start(r["repeat"], now, tz, week_start)
+def task_view(r, tz, week_start, ref):
+    ds, de = period_bounds("daily", ref, tz, week_start)
+    ps, pe = period_bounds(r["repeat"], ref, tz, week_start)
+    has = lambda lo, hi: db().execute("SELECT 1 FROM completions WHERE task_id=? AND end_ts>=? AND end_ts<?",
+                                      (r["id"], lo, hi)).fetchone() is not None
+    visible = r["created_at"] < de
+    if r["repeat"] == "once":
+        done = has(ds, de)
+        visible = visible and not has(0, ds)
+    else:
+        done = has(ps, pe)
     return {"id": r["id"], "workspace_id": r["workspace_id"], "group_id": r["group_id"], "title": r["title"],
             "repeat": r["repeat"], "duration_min": r["duration_min"], "tags": parse_tags(r["tags"]),
             "notes": r["notes"], "position": r["position"], "created_at": r["created_at"],
-            "last_done": r["last_done"], "total_done": r["total_done"], "done": done}
+            "last_done": r["last_done"], "total_done": r["total_done"], "done": done, "visible": visible}
 
 
 def get_task(task_id, tz=0):
     r = db().execute(TASK_SQL + " WHERE t.id = ?", (task_id,)).fetchone()
     if not r:
         raise ApiError("Task not found", 404)
-    return task_view(r, tz, get_settings()["week_start"], now_ms())
+    return task_view(r, tz, get_settings()["week_start"], ref_ms())
 
 
 def rows(sql, args=()):
@@ -187,11 +209,11 @@ def state():
     if wid not in {w["id"] for w in workspaces}:
         wid = workspaces[0]["id"]
     now = now_ms()
-    tasks = [task_view(r, tz, settings["week_start"], now)
+    tasks = [task_view(r, tz, settings["week_start"], ref_ms())
              for r in db().execute(TASK_SQL + " WHERE t.workspace_id=? ORDER BY t.position, t.id", (wid,))]
     return jsonify(
         version=VERSION, now=now, workspaces=workspaces, workspace=wid, tasks=tasks,
-        groups=rows("SELECT id, name, color, collapsed FROM groups WHERE workspace_id=? ORDER BY position, id", (wid,)),
+        groups=rows("SELECT id, name, color, collapsed, position FROM groups WHERE workspace_id=? ORDER BY position, id", (wid,)),
         pins=rows("SELECT id, title, color, kind, value FROM pins WHERE workspace_id=? ORDER BY position, id", (wid,)),
         settings=settings, location=store.location_info())
 
@@ -235,7 +257,7 @@ def clean_task_fields(data, partial):
     if "title" in data or not partial:
         out["title"] = str(data.get("title", ""))[:200]
     if "repeat" in data or not partial:
-        rep = data.get("repeat", "daily")
+        rep = data.get("repeat", "once")
         if rep not in REPEATS:
             raise ApiError("Invalid repeat")
         out["repeat"] = rep
@@ -280,16 +302,17 @@ def task_create():
         fields["group_id"] = r["group_id"] if r else None
     fields.setdefault("group_id", None)
     fields.setdefault("created_at", now_ms())
+    anchor = db().execute("SELECT position FROM tasks WHERE id=?", (after,)).fetchone() if after else None
+    if anchor:
+        fields["position"] = anchor["position"] + 0.5
+    else:
+        fields["position"] = db().execute("""SELECT MAX(COALESCE((SELECT MAX(position) FROM tasks WHERE workspace_id=?), -1),
+                                  COALESCE((SELECT MAX(position) FROM groups WHERE workspace_id=?), -1)) + 1""",
+                                          (wid, wid)).fetchone()[0]
     cols = ", ".join(fields)
     cur = db().execute(f"INSERT INTO tasks(workspace_id, {cols}) VALUES (?, {', '.join('?' * len(fields))})",
                        (wid, *fields.values()))
-    ids = [r["id"] for r in db().execute("SELECT id FROM tasks WHERE workspace_id=? AND id<>? ORDER BY position, id",
-                                         (wid, cur.lastrowid))]
-    if after in ids:
-        ids.insert(ids.index(after) + 1, cur.lastrowid)
-    else:
-        ids.append(cur.lastrowid)
-    renumber(wid, ids)
+    store.normalize_positions(db(), wid)
     return jsonify(get_task(cur.lastrowid, tz_arg())), 201
 
 
@@ -314,15 +337,21 @@ def task_delete(tid):
 def task_toggle(tid):
     tz = tz_arg()
     task = get_task(tid, tz)
-    settings = get_settings()
-    now = now_ms()
+    week_start = get_settings()["week_start"]
+    ref, now = ref_ms(), now_ms()
+    ds, de = period_bounds("daily", ref, tz, week_start)
+    ps, pe = period_bounds(task["repeat"], ref, tz, week_start)
     if task["done"]:
-        start = period_start(task["repeat"], now, tz, settings["week_start"])
-        db().execute("DELETE FROM completions WHERE task_id=? AND end_ts>=?", (tid, start))
+        db().execute("DELETE FROM completions WHERE task_id=? AND end_ts>=? AND end_ts<?", (tid, ps, pe))
     else:
         minutes = task["duration_min"] or DEFAULT_TASK_MINUTES
+        if ds <= now < de:
+            end = now
+        else:
+            end = ds + (now - period_bounds("daily", now, tz, week_start)[0])
+        end = min(de - 1, max(end, ds + minutes * 60000))
         db().execute("INSERT INTO completions(task_id, start_ts, end_ts) VALUES (?,?,?)",
-                     (tid, now - minutes * 60000, now))
+                     (tid, end - minutes * 60000, end))
     return jsonify(get_task(tid, tz))
 
 
@@ -331,11 +360,16 @@ def layout():
     data = body()
     wid = data.get("workspace_id")
     workspace_exists(wid)
-    for i, gid in enumerate(data.get("groups", [])):
-        db().execute("UPDATE groups SET position=? WHERE id=? AND workspace_id=?", (i, gid, wid))
-    for i, t in enumerate(data.get("tasks", [])):
-        db().execute("UPDATE tasks SET position=?, group_id=? WHERE id=? AND workspace_id=?",
-                     (i, t.get("group_id"), t["id"], wid))
+    group = None
+    for i, item in enumerate(data.get("items", [])):
+        if item.get("type") == "group":
+            group = item["id"]
+            db().execute("UPDATE groups SET position=? WHERE id=? AND workspace_id=?", (i, group, wid))
+        else:
+            gid = item.get("group_id")
+            db().execute("UPDATE tasks SET position=?, group_id=? WHERE id=? AND workspace_id=?",
+                         (i, gid, item["id"], wid))
+    store.normalize_positions(db(), wid)
     return jsonify(ok=True)
 
 
@@ -458,12 +492,21 @@ def group_create():
     data = body()
     wid = data.get("workspace_id")
     workspace_exists(wid)
-    pos = db().execute("SELECT COALESCE(MAX(position), -1) + 1 FROM groups WHERE workspace_id=?", (wid,)).fetchone()[0]
+    ids = [int(i) for i in data.get("task_ids", [])]
+    first = db().execute(f"SELECT MIN(position) FROM tasks WHERE workspace_id=? AND id IN ({','.join('?' * len(ids))})",
+                         (wid, *ids)).fetchone()[0] if ids else None
+    if first is not None:
+        pos = first - 0.5
+    else:
+        pos = db().execute("""SELECT MAX(COALESCE((SELECT MAX(position) FROM tasks WHERE workspace_id=?), -1),
+                              COALESCE((SELECT MAX(position) FROM groups WHERE workspace_id=?), -1)) + 1""",
+                           (wid, wid)).fetchone()[0]
     name = str(data.get("name", "")).strip()[:60] or "New group"
     color = str(data.get("color") or "#6366f1")[:20]
     cur = db().execute("INSERT INTO groups(workspace_id, name, color, position) VALUES (?,?,?,?)", (wid, name, color, pos))
-    for tid in data.get("task_ids", []):
+    for tid in ids:
         db().execute("UPDATE tasks SET group_id=? WHERE id=? AND workspace_id=?", (cur.lastrowid, tid, wid))
+    store.normalize_positions(db(), wid)
     return jsonify(id=cur.lastrowid, name=name, color=color, collapsed=0), 201
 
 
@@ -487,10 +530,13 @@ def group_update(gid):
 
 @app.delete("/api/groups/<int:gid>")
 def group_delete(gid):
+    row = db().execute("SELECT workspace_id FROM groups WHERE id=?", (gid,)).fetchone()
     if request.args.get("tasks") == "delete":
         db().execute("DELETE FROM tasks WHERE group_id=?", (gid,))
     db().execute("DELETE FROM pins WHERE kind='group' AND value=?", (str(gid),))
     db().execute("DELETE FROM groups WHERE id=?", (gid,))
+    if row:
+        store.normalize_positions(db(), row["workspace_id"])
     return jsonify(ok=True)
 
 

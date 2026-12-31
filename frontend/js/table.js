@@ -1,31 +1,41 @@
 /* the spreadsheet-like task table */
 import { $, $$, h, icon, api, toast, fmtDate, relative, PALETTE, animateFrom, toLocalInput, dayStart } from "./util.js";
-import { S, on, emit, loadState, taskVisible, filtersActive, replaceTask } from "./state.js";
+import { S, on, emit, loadState, taskVisible, filtersActive, replaceTask, layoutOrder, setDate } from "./state.js";
 import { showMenu, modal, promptText, confirmBox } from "./menu.js";
 import { quickPin } from "./pins.js";
 
 const COLS = [
-  { key: "done", letter: "A", name: "Done", w: "76px" },
-  { key: "title", letter: "B", name: "Task", w: "minmax(200px, 2.4fr)" },
-  { key: "repeat", letter: "C", name: "Repeat", w: "112px" },
-  { key: "duration_min", letter: "D", name: "Time", w: "96px" },
-  { key: "created_at", letter: "E", name: "Started", w: "118px" },
-  { key: "tags", letter: "F", name: "Tags", w: "minmax(130px, 1.3fr)" },
-  { key: "last_done", letter: "G", name: "Last done", w: "116px" },
-  { key: "notes", letter: "H", name: "Notes", w: "minmax(150px, 1.5fr)" },
+  { key: "done", name: "Done", w: 64 },
+  { key: "title", name: "Task", w: 280 },
+  { key: "repeat", name: "Repeat", w: 110 },
+  { key: "duration_min", name: "Time", w: 90 },
+  { key: "created_at", name: "Started", w: 120 },
+  { key: "tags", name: "Tags", w: 190 },
+  { key: "last_done", name: "Last done", w: 120 },
+  { key: "notes", name: "Notes", w: 260 },
 ];
 const EDITABLE = new Set(["title", "repeat", "duration_min", "created_at", "tags", "notes"]);
 const REPEATS = [["daily", "Daily"], ["weekly", "Weekly"], ["monthly", "Monthly"], ["yearly", "Yearly"], ["once", "Once"]];
 const RESET_TEXT = { daily: "every day", weekly: "every week", monthly: "every month", yearly: "every year", once: "never" };
 
 const sheet = $("#sheet");
-sheet.style.setProperty("--grid", `52px ${COLS.map((c) => c.w).join(" ")}`);
+const MIN_COL = 48;
+let widths = Object.fromEntries(COLS.map((c) => [c.key, c.w]));
+try { Object.assign(widths, JSON.parse(localStorage.getItem("ts.cols") || "{}")); } catch {}
+
+function applyGrid() {
+  const cols = COLS.map((c, i) => (i === COLS.length - 1 ? `minmax(${widths[c.key]}px, 1fr)` : `${widths[c.key]}px`));
+  sheet.style.setProperty("--grid", `52px ${cols.join(" ")}`);
+  sheet.style.setProperty("--rowmin", `${52 + COLS.reduce((a, c) => a + widths[c.key], 0)}px`);
+}
+applyGrid();
 
 let selected = null;
 let editing = false;
 let popId = null;
 let enterId = null;
 let pendingEdit = null;
+let openNote = null;
 
 const taskById = (id) => S.tasks.find((t) => t.id === Number(id));
 const groupById = (id) => S.groups.find((g) => g.id === Number(id));
@@ -43,9 +53,78 @@ export function initTable() {
   $("#repeatFilter").addEventListener("change", (e) => { S.filter.repeat = e.target.value; emit("filter"); });
   sheet.addEventListener("click", onClick);
   sheet.addEventListener("dblclick", onDblClick);
+  sheet.addEventListener("dblclick", (e) => { const r = e.target.closest(".resizer"); if (r) autoFit(r.dataset.col); });
   sheet.addEventListener("contextmenu", onContext);
   sheet.addEventListener("pointerdown", onPointerDown);
   sheet.addEventListener("keydown", onKey);
+  initDateBar();
+}
+
+/* ---------- date bar ---------- */
+const ymd = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+
+function initDateBar() {
+  const input = $("#dateInput");
+  const go = (ms) => {
+    const d = new Date(ms);
+    const noon = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12).getTime();
+    setDate(ymd(noon) === ymd(Date.now()) ? 0 : noon);
+  };
+  const shift = (n) => { const d = new Date(S.date || Date.now()); d.setDate(d.getDate() + n); go(d.getTime()); };
+  $("#datePrev").append("‹");
+  $("#dateNext").append("›");
+  $("#datePrev").onclick = () => shift(-1);
+  $("#dateNext").onclick = () => shift(1);
+  $("#dateToday").onclick = () => go(Date.now());
+  input.addEventListener("change", () => { if (input.value) { const [y, m, d] = input.value.split("-").map(Number); go(new Date(y, m - 1, d).getTime()); } });
+  const sync = () => {
+    input.value = ymd(S.date || Date.now());
+    $(".datebar").classList.toggle("away", !!S.date);
+  };
+  on("state", sync);
+  on("data", sync);
+}
+
+/* ---------- column resizing ---------- */
+function saveWidths() {
+  try { localStorage.setItem("ts.cols", JSON.stringify(widths)); } catch {}
+}
+
+function autoFit(key) {
+  const probe = h("div", { class: "probe" });
+  document.body.append(probe);
+  const measure = (nodes) => {
+    probe.replaceChildren(...nodes.map((n) => n.cloneNode(true)));
+    return probe.offsetWidth;
+  };
+  let best = measure([h("b", {}, COLS.find((c) => c.key === key).name)]);
+  $$(`.row.task .cell[data-col="${key}"]`, sheet).forEach((c) => {
+    best = Math.max(best, measure([...c.childNodes].filter((n) => !(n.classList && n.classList.contains("cell-input")))));
+  });
+  probe.remove();
+  widths[key] = Math.max(MIN_COL, Math.min(700, Math.ceil(best) + 24));
+  applyGrid();
+  saveWidths();
+}
+
+function onResizeStart(e) {
+  const handle = e.target.closest(".resizer");
+  if (!handle || e.button !== 0) return false;
+  e.preventDefault();
+  e.stopPropagation();
+  const key = handle.dataset.col;
+  const x0 = e.clientX, w0 = widths[key];
+  sheet.classList.add("resizing-col");
+  const move = (ev) => { widths[key] = Math.max(MIN_COL, Math.min(900, w0 + ev.clientX - x0)); applyGrid(); };
+  const up = () => {
+    sheet.classList.remove("resizing-col");
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    saveWidths();
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  return true;
 }
 
 /* ---------- rendering ---------- */
@@ -87,18 +166,22 @@ function render({ animate = false } = {}) {
 function buildRows() {
   const rows = [buildHead()];
   let n = 0;
-  const known = new Set(S.groups.map((g) => g.id));
-  const taskRow = (t, g) => buildTaskRow(t, ++n, g);
-  S.tasks.filter((t) => !known.has(t.group_id)).filter(taskVisible).forEach((t) => rows.push(taskRow(t)));
-  for (const g of S.groups) {
+  for (const e of layoutOrder()) {
+    if (e.type === "task") {
+      const t = taskById(e.id);
+      if (t.group_id && groupById(t.group_id)) continue;
+      if (taskVisible(t)) rows.push(buildTaskRow(t, ++n, null));
+      continue;
+    }
+    const g = groupById(e.id);
     const all = S.tasks.filter((t) => t.group_id === g.id);
     const vis = all.filter(taskVisible);
     if (filtersActive() && !vis.length) continue;
-    rows.push(buildGroupRow(g, all));
-    vis.forEach((t) => rows.push(taskRow(t, g)));
+    rows.push(buildGroupRow(g, all.filter((t) => t.visible !== false)));
+    vis.forEach((t) => rows.push(buildTaskRow(t, ++n, g)));
+    rows.push(h("div", { class: "row gend" + (g.collapsed ? " collapsed" : ""), dataset: { key: "e" + g.id, gid: g.id }, style: { "--gc": g.color } },
+      h("div", { class: "cell rownum" }), h("div", { class: "cell gend-cell" })));
   }
-  if (!S.tasks.length) rows.push(h("div", { class: "empty-hint" }, h("b", {}, "No tasks yet"), "Click “Add task” or the + row below to start. Right-click rows for more options."));
-  else if (!n) rows.push(h("div", { class: "empty-hint" }, h("b", {}, "Nothing matches the current filter"), "Choose “All” in the bar below or clear the search."));
   rows.push(h("div", { class: "row addrow", dataset: { action: "add" } },
     h("div", { class: "cell rownum" }, icon("plus")), h("div", { class: "cell addtext" }, "Add a task…")));
   return rows;
@@ -106,7 +189,7 @@ function buildRows() {
 
 function buildHead() {
   return h("div", { class: "row head" }, h("div", { class: "cell corner" }),
-    COLS.map((c) => h("div", { class: "cell hcell", title: c.name }, h("b", {}, c.letter), h("small", {}, c.name))));
+    COLS.map((c) => h("div", { class: "cell hcell", title: c.name }, h("b", {}, c.name), h("span", { class: "resizer", dataset: { col: c.key }, title: "Drag to resize, double-click to fit" }))));
 }
 
 function buildGroupRow(g, tasks) {
@@ -121,13 +204,12 @@ function buildGroupRow(g, tasks) {
 }
 
 function buildTaskRow(t, n, g) {
-  const row = h("div", {
+  return h("div", {
     class: "row task" + (t.done ? " done" : "") + (g && g.collapsed ? " collapsed" : ""),
     dataset: { key: "t" + t.id, id: t.id }, style: { "--gc": g ? g.color : "transparent" },
   }, h("div", { class: "cell rownum", title: filtersActive() ? "Clear filters to reorder" : "Drag to reorder" },
     h("span", { class: "num" }, n), h("span", { class: "grip" }, "⋮⋮")),
-  COLS.map((c) => h("div", { class: `cell c-${c.key}`, dataset: { col: c.key } }, cellContent(t, c.key))));
-  return row;
+  COLS.map((c) => h("div", { class: `cell c-${c.key}` + (c.key === "notes" && openNote === t.id ? " open" : ""), dataset: { col: c.key } }, cellContent(t, c.key))));
 }
 
 function cellContent(t, key) {
@@ -186,6 +268,7 @@ function onKey(e) {
 }
 
 function onClick(e) {
+  if (e.target.closest(".cell-input, .resizer")) return;
   const check = e.target.closest(".check");
   const row = e.target.closest(".row");
   if (!row) return;
@@ -200,7 +283,18 @@ function onClick(e) {
     const tag = e.target.closest(".tag").dataset.tag;
     if (e.altKey) return quickPin({ kind: "tag", value: tag, title: tag });
   }
-  if (cell && cell.dataset.col) select(id, cell.dataset.col);
+  const col = cell && cell.dataset.col;
+  if (!col) return;
+  if (col === "notes" && taskById(id).notes) {
+    if (openNote === id) { openNote = null; return startEdit(id, "notes"); }
+    $$(".c-notes.open", sheet).forEach((c) => c.classList.remove("open"));
+    openNote = id;
+    cell.classList.add("open");
+    return select(id, col);
+  }
+  if (openNote !== null) { openNote = null; $$(".c-notes.open", sheet).forEach((c) => c.classList.remove("open")); }
+  select(id, col);
+  if (col === "repeat") startEdit(id, col);
 }
 
 function onDblClick(e) {
@@ -222,7 +316,9 @@ function startEdit(id, col) {
   if (col === "repeat") {
     input = h("select", { class: "input cell-input" }, REPEATS.map(([v, l]) => h("option", { value: v, selected: v === t.repeat }, l)));
   } else if (col === "duration_min") {
-    input = h("input", { class: "input cell-input", type: "number", min: 1, max: 1440, step: 5, value: t.duration_min || "", placeholder: "minutes" });
+    input = h("input", { class: "input cell-input", type: "text", value: t.duration_min || "", placeholder: "45, 1.5h, 2:00" });
+  } else if (col === "notes") {
+    input = h("textarea", { class: "input cell-input", rows: 3, placeholder: "Notes" }, t.notes);
   } else if (col === "created_at") {
     input = h("input", { class: "input cell-input", type: "date", value: toLocalInput(t.created_at).slice(0, 10) });
   } else {
@@ -232,6 +328,7 @@ function startEdit(id, col) {
   cell.replaceChildren(input);
   input.focus();
   input.select && input.select();
+  if (col === "repeat") { try { input.showPicker(); } catch {} }
   let finished = false;
   const finish = async (commit, move) => {
     if (finished) return;
@@ -239,7 +336,10 @@ function startEdit(id, col) {
     editing = false;
     if (!commit) return render();
     let val = input.value;
-    if (col === "duration_min") val = val === "" ? null : Number(val);
+    if (col === "duration_min") {
+      val = parseDuration(val);
+      if (Number.isNaN(val)) { toast("Use minutes (45), hours (1.5h, 2h) or 2:00", "error"); return render(); }
+    }
     else if (col === "created_at") {
       if (!val) return render();
       const [y, m, d] = val.split("-").map(Number);
@@ -259,12 +359,22 @@ function startEdit(id, col) {
     sheet.focus({ preventScroll: true });
   };
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { e.preventDefault(); finish(true, "down"); }
+    if (e.key === "Enter" && !(col === "notes" && e.shiftKey)) { e.preventDefault(); finish(true, "down"); }
     else if (e.key === "Tab") { e.preventDefault(); finish(true, "right"); }
     else if (e.key === "Escape") { e.stopPropagation(); finish(false); }
   });
   input.addEventListener("blur", () => finish(true));
   if (col === "repeat") input.addEventListener("change", () => finish(true));
+}
+
+function parseDuration(raw) {
+  const s = raw.trim().toLowerCase().replace(",", ".");
+  if (!s) return null;
+  let m;
+  if ((m = s.match(/^(\d{1,2}):(\d{2})$/))) return +m[1] * 60 + +m[2];
+  if ((m = s.match(/^(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)\s*(?:(\d+)\s*(?:m|min|mins)?)?$/))) return Math.round(+m[1] * 60 + (m[2] ? +m[2] : 0));
+  if ((m = s.match(/^(\d+(?:\.\d+)?)\s*(?:m|min|mins|minutes?)?$/))) return Math.round(+m[1]);
+  return NaN;
 }
 
 async function patchTask(id, patch) {
@@ -301,7 +411,8 @@ function filterDefaults() {
 }
 
 export async function createTask({ after_id, group_id, title = "New task", repeat, edit = true } = {}) {
-  const body = { workspace_id: S.ws, title, repeat: repeat || "daily", after_id, ...filterDefaults() };
+  const body = { workspace_id: S.ws, title, repeat: repeat || "once", after_id, ...filterDefaults() };
+  if (S.date) body.created_at = S.date;
   if (group_id !== undefined) body.group_id = group_id;
   const t = await api("POST", "/api/tasks", body);
   enterId = t.id;
@@ -332,7 +443,7 @@ function toggleGroup(g) {
   const head = $(`.row.group[data-id="${g.id}"]`, sheet);
   head.classList.toggle("is-collapsed", !!g.collapsed);
   let el = head.nextElementSibling;
-  while (el && el.classList.contains("task")) { el.classList.toggle("collapsed", !!g.collapsed); el = el.nextElementSibling; }
+  while (el && (el.classList.contains("task") || el.classList.contains("gend"))) { el.classList.toggle("collapsed", !!g.collapsed); el = el.nextElementSibling; }
   api("PATCH", `/api/groups/${g.id}`, { collapsed: !!g.collapsed });
 }
 
@@ -373,141 +484,146 @@ async function logCompletion(t) {
 }
 
 /* ---------- layout (order / groups) ---------- */
-function flatEntries() {
-  const known = new Set(S.groups.map((g) => g.id));
-  const out = S.tasks.filter((t) => !known.has(t.group_id)).map((t) => ({ type: "task", id: t.id }));
-  for (const g of S.groups) {
-    out.push({ type: "group", id: g.id });
-    S.tasks.filter((t) => t.group_id === g.id).forEach((t) => out.push({ type: "task", id: t.id }));
-  }
-  return out;
+function flatItems() {
+  return layoutOrder().map((e) => (e.type === "group" ? { type: "group", id: e.id } : { type: "task", id: e.id, group_id: taskById(e.id).group_id || null }));
 }
 
-function payloadFrom(entries) {
-  let cur = null;
-  const groups = [], tasks = [];
-  for (const e of entries) {
-    if (e.type === "group") { cur = e.id; groups.push(e.id); }
-    else tasks.push({ id: e.id, group_id: cur });
+function withHidden(items) {
+  const known = new Set(items.map((i) => i.type + i.id));
+  for (const e of layoutOrder()) {
+    if (e.type !== "task" || known.has("task" + e.id)) continue;
+    const t = taskById(e.id);
+    const idx = t.group_id && groupById(t.group_id)
+      ? items.findLastIndex((i) => (i.type === "task" && i.group_id === t.group_id) || (i.type === "group" && i.id === t.group_id))
+      : items.length - 1;
+    items.splice(idx + 1, 0, { type: "task", id: t.id, group_id: t.group_id || null });
   }
-  return { groups, tasks };
+  return items;
 }
 
-function applyLayout(p, animate = true) {
-  S.tasks = p.tasks.map((x) => Object.assign(taskById(x.id), { group_id: x.group_id }));
-  S.groups = p.groups.map((id) => groupById(id));
-  S.tasks.forEach((t, i) => (t.position = i));
+function applyLayout(items, animate = true) {
+  items.forEach((it, i) => {
+    const o = it.type === "group" ? groupById(it.id) : taskById(it.id);
+    o.position = i;
+    if (it.type === "task") o.group_id = it.group_id;
+  });
+  S.tasks.sort((a, b) => a.position - b.position);
+  S.groups.sort((a, b) => a.position - b.position);
   if (animate) render({ animate: true }); else emit("data");
-  return api("POST", "/api/layout", { workspace_id: S.ws, ...p }).catch(() => loadState({ quiet: true }));
+  return api("POST", "/api/layout", { workspace_id: S.ws, items }).catch(() => loadState({ quiet: true }));
 }
 
-function moveTask(t, dir) {
-  const e = flatEntries();
-  const i = e.findIndex((x) => x.type === "task" && x.id === t.id);
-  const j = i + dir;
-  if (j < 0 || j >= e.length) return;
-  [e[i], e[j]] = [e[j], e[i]];
-  applyLayout(payloadFrom(e));
-}
-
-function moveGroup(g, dir) {
-  const ids = S.groups.map((x) => x.id);
-  const i = ids.indexOf(g.id);
-  const j = i + dir;
-  if (j < 0 || j >= ids.length) return;
-  [ids[i], ids[j]] = [ids[j], ids[i]];
-  const e = S.tasks.filter((t) => !groupById(t.group_id)).map((t) => ({ type: "task", id: t.id }));
-  for (const id of ids) {
-    e.push({ type: "group", id });
-    S.tasks.filter((t) => t.group_id === id).forEach((t) => e.push({ type: "task", id: t.id }));
-  }
-  applyLayout(payloadFrom(e));
-}
-
-async function moveToGroup(t, gid) {
-  const e = flatEntries().filter((x) => !(x.type === "task" && x.id === t.id));
-  if (gid === null) {
-    const firstGroup = e.findIndex((x) => x.type === "group");
-    e.splice(firstGroup < 0 ? e.length : firstGroup, 0, { type: "task", id: t.id });
-  } else {
-    let idx = e.findIndex((x) => x.type === "group" && x.id === gid) + 1;
-    while (idx < e.length && e[idx].type === "task") idx++;
-    e.splice(idx, 0, { type: "task", id: t.id });
-  }
-  applyLayout(payloadFrom(e));
-}
-
-/* ---------- drag to reorder ---------- */
+/* ---------- drag to reorder (rows and whole groups) ---------- */
 function onPointerDown(e) {
-  const handle = e.target.closest(".rownum");
-  const row = handle?.closest(".row.task");
-  if (!row || e.button !== 0 || editing) return;
-  if (filtersActive()) return;
-  const startY = e.clientY;
-  let dragging = false, startTop = 0;
-  const height = row.offsetHeight;
-  const items = () => $$(".row.task:not(.collapsed), .row.group", sheet);
-  const sibling = (dir) => {
-    const list = items();
-    return list[list.indexOf(row) + dir] || null;
-  };
-  const groupAbove = () => {
-    let el = row.previousElementSibling;
-    while (el && !el.classList.contains("group")) el = el.previousElementSibling;
-    return el ? groupById(el.dataset.id) : null;
-  };
+  if (onResizeStart(e)) return;
+  const row = e.target.closest(".row");
+  if (!row || e.button !== 0 || editing || filtersActive()) return;
+  if (row.classList.contains("task") && e.target.closest(".rownum")) return dragRow(e, row);
+  if (row.classList.contains("group") && !e.target.closest(".caret")) return dragGroup(e, row);
+}
 
+const gendOf = (head) => $(`.row.gend[data-gid="${head.dataset.id}"]`, sheet);
+
+function dragRow(e, row) {
+  const list = () => $$(".row.task:not(.collapsed), .row.group, .row.gend:not(.collapsed)", sheet);
+  const around = () => {
+    const l = list(), i = l.indexOf(row);
+    return { prev: l[i - 1] ? [l[i - 1]] : null, next: l[i + 1] ? [l[i + 1]] : null };
+  };
+  const after = (u) => (u[0].classList.contains("group") && u[0].classList.contains("is-collapsed") ? gendOf(u[0]) : u[0]);
+  const tint = () => {
+    let el = row.previousElementSibling, color = "transparent";
+    while (el) {
+      if (el.classList.contains("gend")) break;
+      if (el.classList.contains("group")) { color = groupById(el.dataset.id)?.color || color; break; }
+      el = el.previousElementSibling;
+    }
+    row.style.setProperty("--gc", color);
+  };
+  beginDrag(e, [row], around, after, tint);
+}
+
+function dragGroup(e, head) {
+  const unitOf = () => {
+    const mine = [head];
+    for (let el = head.nextElementSibling; el; el = el.nextElementSibling) { mine.push(el); if (el.classList.contains("gend")) break; }
+    return mine;
+  };
+  const mine = unitOf();
+  const around = () => {
+    const units = [];
+    let cur = null;
+    for (const el of $$(".row.task, .row.group, .row.gend", sheet)) {
+      if (el.classList.contains("group")) { cur = [el]; units.push(cur); }
+      else if (el.classList.contains("gend")) { cur?.push(el); cur = null; }
+      else if (cur) cur.push(el);
+      else units.push([el]);
+    }
+    const i = units.findIndex((u) => u[0] === head);
+    return { prev: units[i - 1] || null, next: units[i + 1] || null };
+  };
+  beginDrag(e, mine, around, (u) => u[u.length - 1], () => {});
+}
+
+function beginDrag(e, mine, around, afterOf, onTick) {
+  const startY = e.clientY;
+  let dragging = false, startTop = 0, height = 0;
+  const shown = (els) => els.filter((x) => x.offsetHeight > 0);
+  const box = (els) => {
+    const v = shown(els);
+    return { top: Math.min(...v.map((x) => x.getBoundingClientRect().top)), bottom: Math.max(...v.map((x) => x.getBoundingClientRect().bottom)) };
+  };
   const move = (ev) => {
     if (!dragging) {
       if (Math.abs(ev.clientY - startY) < 5) return;
       dragging = true;
-      row.classList.add("dragging");
+      mine.forEach((x) => x.classList.add("dragging"));
       sheet.classList.add("is-dragging");
-      startTop = row.getBoundingClientRect().top;
+      const b = box(mine);
+      startTop = b.top;
+      height = b.bottom - b.top;
     }
     ev.preventDefault();
-    for (let guard = 0; guard < 6; guard++) {
-      row.style.transform = "none";
-      const base = row.getBoundingClientRect().top;
+    for (let guard = 0; guard < 8; guard++) {
+      mine.forEach((x) => (x.style.transform = "none"));
+      const base = box(mine).top;
       const desired = startTop + (ev.clientY - startY);
-      row.style.transform = `translateY(${desired - base}px)`;
+      mine.forEach((x) => (x.style.transform = `translateY(${desired - base}px)`));
       const center = desired + height / 2;
-      const next = sibling(1), prev = sibling(-1);
-      const mid = (el) => el.getBoundingClientRect().top + el.offsetHeight / 2;
+      const { prev, next } = around();
+      const mid = (u) => { const b = box(u); return (b.top + b.bottom) / 2; };
       if (next && center > mid(next)) {
-        const t0 = next.getBoundingClientRect().top;
-        next.after(row);
-        animateFrom(next, t0);
+        const els = shown(next), t0 = els.map((x) => x.getBoundingClientRect().top);
+        afterOf(next).after(...mine);
+        els.forEach((x, i) => animateFrom(x, t0[i]));
       } else if (prev && center < mid(prev)) {
-        const t0 = prev.getBoundingClientRect().top;
-        prev.before(row);
-        animateFrom(prev, t0);
+        const els = shown(prev), t0 = els.map((x) => x.getBoundingClientRect().top);
+        prev[0].before(...mine);
+        els.forEach((x, i) => animateFrom(x, t0[i]));
       } else break;
     }
-    row.style.setProperty("--gc", groupAbove()?.color || "transparent");
+    onTick();
     const r = sheet.getBoundingClientRect();
     if (ev.clientY < r.top + 60) sheet.scrollTop -= 12;
     else if (ev.clientY > r.bottom - 60) sheet.scrollTop += 12;
   };
-
   const up = () => {
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
     window.removeEventListener("pointercancel", up);
     if (!dragging) return;
-    row.style.transition = "transform .18s ease";
-    row.style.transform = "";
+    mine.forEach((x) => { x.style.transition = "transform .18s ease"; x.style.transform = ""; });
     sheet.classList.remove("is-dragging");
     setTimeout(() => {
-      row.classList.remove("dragging");
-      row.style.transition = "";
+      mine.forEach((x) => { x.classList.remove("dragging"); x.style.transition = ""; });
       let cur = null;
-      const groups = [], tasks = [];
-      $$(".row.task, .row.group", sheet).forEach((el) => {
-        if (el.classList.contains("group")) { cur = Number(el.dataset.id); groups.push(cur); }
-        else tasks.push({ id: Number(el.dataset.id), group_id: cur });
+      const items = [];
+      $$(".row.task, .row.group, .row.gend", sheet).forEach((el) => {
+        if (el.classList.contains("group")) { cur = Number(el.dataset.id); items.push({ type: "group", id: cur }); }
+        else if (el.classList.contains("gend")) cur = null;
+        else items.push({ type: "task", id: Number(el.dataset.id), group_id: cur });
       });
-      applyLayout({ groups, tasks }, false).then(() => render());
+      applyLayout(withHidden(items), false).then(() => render());
     }, 190);
   };
   window.addEventListener("pointermove", move, { passive: false });
@@ -525,37 +641,20 @@ function onContext(e) {
     if (col) select(t.id, col);
     return showMenu(e.clientX, e.clientY, taskMenu(t));
   }
-  if (row?.classList.contains("group")) return showMenu(e.clientX, e.clientY, groupMenu(groupById(row.dataset.id)));
-  showMenu(e.clientX, e.clientY, [
-    { label: "Add task", action: () => createTask({}) },
-    { label: "Add group…", action: () => createGroup() },
-  ]);
+  if (row?.classList.contains("group")) showMenu(e.clientX, e.clientY, groupMenu(groupById(row.dataset.id)));
 }
 
 function taskMenu(t) {
-  const locked = filtersActive();
   const pinItems = [{ label: `Task “${t.title.slice(0, 24)}”`, action: () => quickPin({ kind: "task", value: String(t.id), title: t.title }) }];
   t.tags.forEach((tag) => pinItems.push({ label: `Tag “${tag}”`, action: () => quickPin({ kind: "tag", value: tag, title: tag }) }));
   pinItems.push({ label: `Repeat: ${REPEATS.find((r) => r[0] === t.repeat)[1]}`, action: () => quickPin({ kind: "repeat", value: t.repeat, title: REPEATS.find((r) => r[0] === t.repeat)[1] }) });
   if (t.group_id && groupById(t.group_id)) pinItems.push({ label: `Group “${groupById(t.group_id).name}”`, action: () => quickPin({ kind: "group", value: String(t.group_id), title: groupById(t.group_id).name }) });
   return [
-    { label: t.done ? "Mark as not done" : "Mark as done", action: () => toggle(t.id), hint: "Space" },
     { label: "Log completion at…", action: () => logCompletion(t) },
     { sep: true },
-    { label: "Edit title", action: () => startEdit(t.id, "title"), hint: "F2" },
-    { label: "Repeat", children: REPEATS.map(([v, l]) => ({ label: l, checked: t.repeat === v, action: () => patchTask(t.id, { repeat: v }) })) },
-    { label: "Move to group", children: [
-      { label: "No group", checked: !t.group_id, action: () => moveToGroup(t, null) },
-      ...S.groups.map((g) => ({ label: g.name, swatch: g.color, action: () => moveToGroup(t, g.id) })),
-      { sep: true },
-      { label: "New group…", action: () => createGroup([t.id]) },
-    ] },
-    { sep: true },
-    { label: "Insert task above", action: () => insertNear(t, -1), disabled: locked },
-    { label: "Insert task below", action: () => insertNear(t, 1) },
+    { label: "Insert row above", action: () => insertNear(t, -1), disabled: filtersActive() },
+    { label: "Insert row below", action: () => insertNear(t, 1) },
     { label: "Duplicate", action: () => duplicateTask(t) },
-    { label: "Move up", action: () => moveTask(t, -1), disabled: locked },
-    { label: "Move down", action: () => moveTask(t, 1), disabled: locked },
     { sep: true },
     { label: "Pin as filter", children: pinItems },
     { sep: true },
@@ -565,13 +664,10 @@ function taskMenu(t) {
 
 async function insertNear(t, dir) {
   if (dir > 0) return createTask({ after_id: t.id });
-  const e = flatEntries();
-  const prev = e[e.findIndex((x) => x.type === "task" && x.id === t.id) - 1];
-  const fresh = await createTask(prev && prev.type === "task" ? { after_id: prev.id, edit: false } : { group_id: t.group_id, edit: false });
-  const entries = flatEntries().filter((x) => !(x.type === "task" && x.id === fresh.id));
-  const at = entries.findIndex((x) => x.type === "task" && x.id === t.id);
-  entries.splice(at, 0, { type: "task", id: fresh.id });
-  await applyLayout(payloadFrom(entries), false);
+  const fresh = await createTask({ group_id: t.group_id || null, edit: false });
+  const items = flatItems().filter((x) => !(x.type === "task" && x.id === fresh.id));
+  items.splice(items.findIndex((x) => x.type === "task" && x.id === t.id), 0, { type: "task", id: fresh.id, group_id: t.group_id || null });
+  await applyLayout(items, false);
   enterId = pendingEdit = fresh.id;
   emit("data");
 }
@@ -579,13 +675,9 @@ async function insertNear(t, dir) {
 function groupMenu(g) {
   const tasks = S.tasks.filter((t) => t.group_id === g.id);
   return [
-    { label: g.collapsed ? "Expand" : "Collapse", action: () => toggleGroup(g) },
     { label: "Rename…", action: () => renameGroup(g) },
     { label: "Color", children: PALETTE.map((c) => ({ label: " ", swatch: c, checked: c === g.color, action: async () => { g.color = c; emit("data"); await api("PATCH", `/api/groups/${g.id}`, { color: c }); } })) },
     { label: "Add task to group", action: () => createTask({ group_id: g.id }) },
-    { sep: true },
-    { label: "Move up", action: () => moveGroup(g, -1) },
-    { label: "Move down", action: () => moveGroup(g, 1) },
     { label: "Pin as filter", action: () => quickPin({ kind: "group", value: String(g.id), title: g.name }) },
     { sep: true },
     { label: "Ungroup (keep tasks)", action: async () => { await api("DELETE", `/api/groups/${g.id}`); await loadState({ quiet: true }); } },
