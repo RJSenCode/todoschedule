@@ -14,7 +14,7 @@ const CIRCULAR = new Set(["pie", "doughnut", "polar"]);
 
 const DAY = 86400000;
 let chart = null, token = 0, label = "";
-let view = null, kind = null, lastAnchor = 0, interacting = false, navTimer = 0, pending = 0;
+let view = null, dom = null, kind = null, lastAnchor = 0, interacting = false, navTimer = 0, pending = 0;
 const canvas = $("#chart"), ganttEl = $("#gantt"), emptyEl = $("#chartEmpty"), top = $("#chartTop"), body = $(".chart-body");
 const nav = createNavigator($("#chartNav"), {
   minSpan: 3600000,
@@ -25,6 +25,12 @@ const nav = createNavigator($("#chartNav"), {
 const isGantt = () => cfg().chart_type === "gantt" && kind === "day";
 
 /* calendar window for a preset range around a day */
+function resetWindow(k, anchor) {
+  kind = k;
+  dom = presetWindow(k, anchor);
+  view = dom.slice();
+}
+
 function presetWindow(k, anchor) {
   const d = new Date(anchor);
   const day = new Date(d.getFullYear(), d.getMonth(), d.getDate());
@@ -51,9 +57,12 @@ function stepPreset(k, a, dir) {
 const fmtD = (ms, y) => new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short", ...(y ? { year: "numeric" } : {}) });
 function viewLabel() {
   const [a, b] = view;
-  if (kind === "day") return new Date(a).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
-  if (kind === "month") return new Date(a).toLocaleDateString(undefined, { month: "long", year: "numeric" });
-  if (kind === "year") return String(new Date(a).getFullYear());
+  if (a === dom[0] && b === dom[1]) {
+    if (kind === "day") return new Date(a).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+    if (kind === "month") return new Date(a).toLocaleDateString(undefined, { month: "long", year: "numeric" });
+    if (kind === "year") return String(new Date(a).getFullYear());
+    return `${fmtD(a)} – ${fmtD(b - 1, true)}`;
+  }
   if (b - a <= 2 * DAY) {
     const t = (x) => new Date(x).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
     return `${fmtD(a, true)} ${t(a)} – ${new Date(a).toDateString() === new Date(b).toDateString() ? "" : fmtD(b) + " "}${t(b)}`;
@@ -62,11 +71,10 @@ function viewLabel() {
 }
 
 function setView(a, b, refetch = true) {
-  const span = Math.min(366 * 30 * DAY, Math.max(3600000, b - a));
+  const span = Math.min(dom[1] - dom[0], Math.max(3600000, b - a));
+  a = Math.max(dom[0], Math.min(dom[1] - span, a));
   view = [a, a + span];
-  kind = null;
   interacting = true;
-  S.anchor = lastAnchor = Math.round((view[0] + view[1]) / 2);
   setLabel(viewLabel());
   nav.set({ view });
   if (refetch) schedule();
@@ -85,8 +93,7 @@ function syncNav() {
 }
 
 export function initCharts() {
-  kind = cfg().chart_range || "week";
-  view = presetWindow(kind, S.anchor);
+  resetWindow(cfg().chart_range || "week", S.anchor);
   renderTop();
   on("state", refresh);
   on("data", refresh);
@@ -140,24 +147,18 @@ function renderTop() {
     h("button", { class: kind === k ? "on" : "", onclick: () => {
       const patch = { chart_range: k };
       if (k !== "day" && type === "gantt") patch.chart_type = "bar";
-      kind = k;
-      view = presetWindow(k, S.anchor);
-      S.anchor = view[0] + 12 * 3600000;
-      lastAnchor = S.anchor;
+      resetWindow(k, S.anchor);
       setSettings(patch).then(() => { renderTop(); refresh(); });
     } }, l)));
   const step = (dir) => {
-    if (kind) view = stepPreset(kind, view[0], dir);
-    else { const sp = view[1] - view[0]; view = [view[0] + dir * sp, view[1] + dir * sp]; }
-    S.anchor = Math.round((view[0] + view[1]) / 2);
-    lastAnchor = S.anchor;
+    dom = stepPreset(kind, dom[0], dir);
+    view = dom.slice();
+    S.anchor = lastAnchor = dom[0] + 12 * 3600000;
     refresh();
   };
   const today = () => {
-    if (kind) view = presetWindow(kind, Date.now());
-    else { const sp = view[1] - view[0]; view = [Date.now() - sp / 2, Date.now() + sp / 2]; }
-    S.anchor = Date.now();
-    lastAnchor = S.anchor;
+    resetWindow(kind, Date.now());
+    S.anchor = lastAnchor = Date.now();
     refresh();
   };
   const navEl = h("div", { class: "nav" },
@@ -176,10 +177,8 @@ function renderTop() {
 function pickType(t) {
   if (t === "gantt") {
     const mid = Math.round((view[0] + view[1]) / 2);
-    kind = "day";
-    view = presetWindow("day", mid);
-    S.anchor = mid;
-    lastAnchor = mid;
+    resetWindow("day", mid);
+    S.anchor = lastAnchor = mid;
     return setSettings({ chart_type: t, chart_range: "day" }).then(() => { renderTop(); refresh(); });
   }
   return setSettings({ chart_type: t }).then(() => { renderTop(); refresh(); });
@@ -212,13 +211,12 @@ export async function refresh() {
   const my = ++token;
   if (S.anchor !== lastAnchor) {
     lastAnchor = S.anchor;
-    if (kind) view = presetWindow(kind, S.anchor);
+    resetWindow(kind, S.anchor);
   }
   renderTop();
   const type = cfg().chart_type;
   try {
     if (type === "gantt" && kind === "day") {
-      view = presetWindow("day", S.anchor);
       destroy();
       canvas.hidden = true;
       const r = await renderGantt(ganttEl);
@@ -234,11 +232,11 @@ export async function refresh() {
     setLabel(viewLabel());
     const [a, b] = view;
     const q = (f, t) => api("GET", `/api/timeline?workspace=${S.ws}&from=${Math.round(f)}&to=${Math.round(t)}`);
-    const span = b - a, dom = [a - 3 * span, b + 3 * span];
-    const [d, ov] = await Promise.all([q(a, b), q(dom[0], dom[1])]);
+    const [d, ov] = await Promise.all([q(a, b), a === dom[0] && b === dom[1] ? null : q(dom[0], dom[1])]);
     if (my !== token) return;
+    const ovd = ov || d;
     const vis = (t) => { const x = S.tasks.find((y) => y.id === t.id); return x && taskMatches(x); };
-    const bars = ov.labels.map((_, i) => ov.tasks.filter(vis).reduce((acc, t) => acc + t.count[i], 0));
+    const bars = ovd.labels.map((_, i) => ovd.tasks.filter(vis).reduce((acc, t) => acc + t.count[i], 0));
     nav.set({ domain: dom, view: [a, b], bars });
     draw(d, type === "gantt" ? "bar" : type);
   } catch (e) {

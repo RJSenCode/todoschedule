@@ -10,7 +10,7 @@ Spreadsheet-style task tracker (Flask + SQLite + vanilla JS), installed with [rj
 - Free-form groups: drag groups anywhere, drag tasks in and out; slim right-click menus; keyboard navigation
 - Sticky-note filter pins (tag, repeat, task, group), draggable and editable
 - Collapsible chart pane with a Premiere-style timeline (scroll to zoom, drag to pan, navigator strip) and type dropdown: bar, line, area, stacked, horizontal, pie, doughnut, radar, polar; day/week/month/year ranges
-- Day Gantt view (Ctrl+scroll to zoom): drag (snaps to hours), resize, double-click for exact times
+- Day Gantt view (scroll to zoom): drag (snaps to hours), resize, double-click for exact times
 - Workspaces, 9 themes, custom accent, compact mode
 - Data folder selectable in Settings (the app remembers it in `location.json`)
 

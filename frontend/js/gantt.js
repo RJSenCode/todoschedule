@@ -72,7 +72,7 @@ export async function renderGantt(el) {
     g.append(h("div", { class: "g-now", style: { "--pf": (Date.now() - from) / span }, title: "Now" }));
   }
   el.onwheel = (e) => {
-    if (!e.ctrlKey || !gv) return;
+    if (!gv) return;
     e.preventDefault();
     const inner = el.querySelector(".g-inner");
     const x = e.clientX - el.getBoundingClientRect().left;
@@ -92,7 +92,7 @@ export async function renderGantt(el) {
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
   };
-  el.append(g, h("p", { class: "g-hint" }, "Ctrl + scroll to zoom · drag the background to pan · drag bars to move (snaps to hours) · drag the edges to resize · double-click for exact times · hold Alt for free movement"));
+  el.append(g, h("p", { class: "g-hint" }, "Scroll to zoom · drag the background to pan · drag bars to move (snaps to hours) · drag the edges to resize · double-click for exact times · hold Alt for free movement"));
   requestAnimationFrame(applyView);
   return { empty: false, label: dayLabel(from), ...ganttState() };
 }
